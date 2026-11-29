@@ -22,8 +22,17 @@ VNC_PORT="${VNC_PORT:-6080}"
 CONTAINER_NAME="${CONTAINER_NAME:-pai-dashboard}"
 DASHBOARD_URL="http://localhost:${PORT}/dashboard/setup"
 HEALTH_URL="http://localhost:${PORT}/api/aes"
-ENV_EXAMPLE_URL="https://raw.githubusercontent.com/hornjason/daily-brief-dashboard/main/.env.example"
-COMPOSE_URL="https://raw.githubusercontent.com/hornjason/daily-brief-dashboard/main/docker-compose.yml"
+# Every file setup fetches comes from the release it installs, never from the
+# public repo's main branch, which no release step updates (#2427).
+release_asset_url() {
+  case "$IMAGE_TAG" in
+    v[0-9]*-*) printf 'https://github.com/hornjason/daily-brief-dashboard/releases/latest/download/%s\n' "$1" ;;
+    v[0-9]*) printf 'https://github.com/hornjason/daily-brief-dashboard/releases/download/%s/%s\n' "$IMAGE_TAG" "$1" ;;
+    *) printf 'https://github.com/hornjason/daily-brief-dashboard/releases/latest/download/%s\n' "$1" ;;
+  esac
+}
+ENV_EXAMPLE_URL="$(release_asset_url default.env.example)"
+COMPOSE_URL="$(release_asset_url docker-compose.yml)"
 MIN_MACHINE_RAM_MB=4096
 MIN_HOST_RAM_MB=4096
 MIN_DISK_MB=5120
@@ -363,7 +372,7 @@ scaffold_env() {
   hdr "Environment file"
   if [[ ! -f defaults.env ]]; then
     # When invoked via curl pipe the file won't be present locally.
-    # Fetch it from raw GitHub so the script is self-contained.
+    # Fetch it from the release so the script is self-contained.
     say "Fetching defaults.env from GitHub..."
     if command -v curl >/dev/null 2>&1 && \
        curl -fsSL "$ENV_EXAMPLE_URL" -o defaults.env 2>/dev/null; then
@@ -458,15 +467,50 @@ pull_image() {
   fi
 }
 
+# An install made before #2427 downloaded a compose file that published the
+# no-login dashboard (7777) and the passwordless VNC screen (6080) on every
+# interface. Bind any such line to 127.0.0.1, keeping the original as .bak.
+loopback_compose_ports() {
+  local f="$1" tmp
+  [[ -f "$f" ]] || return 0
+  tmp="${f}.loopback.$$"
+  # A bare, 0.0.0.0 or [::] host; an optional /tcp or /udp; an optional trailing comment.
+  if ! sed -E "s/^([[:space:]]*-[[:space:]]*[\"']?)(0\.0\.0\.0:|\[::\]:)?([^]:\"'[:space:][]+:(7777|6080)(\/(tcp|udp))?[\"']?[[:space:]]*(#.*)?)\$/\1127.0.0.1:\3/" "$f" > "$tmp"; then
+    rm -f "$tmp"
+    warn "could not read $f to check its ports"
+    return 0
+  fi
+  if cmp -s "$f" "$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    rm -f "$tmp"
+    say "(dry-run) would bind the open ports in $f to 127.0.0.1"
+    return 0
+  fi
+  cp "$f" "${f}.bak"
+  mv "$tmp" "$f"
+  warn "$f published the dashboard or VNC on every interface; bound to 127.0.0.1 (original kept as ${f}.bak)"
+}
+
 scaffold_compose() {
   # Download docker-compose.yml for post-install management (podman compose up/down).
   # Not used for initial startup — setup always uses podman run directly.
   if [[ -f docker-compose.yml ]]; then
+    loopback_compose_ports docker-compose.yml
     ok "docker-compose.yml present"
+    return 0
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    say "(dry-run) would fetch docker-compose.yml from $COMPOSE_URL"
     return 0
   fi
   say "Fetching docker-compose.yml from GitHub..."
   if curl -fsSL "$COMPOSE_URL" -o docker-compose.yml 2>/dev/null; then
+    # The latest release can still serve the open-port file (before this
+    # release is promoted), so a fresh download is rebound too (#2428).
+    loopback_compose_ports docker-compose.yml
     ok "Downloaded docker-compose.yml"
   else
     warn "Could not download docker-compose.yml — you can fetch it later from $COMPOSE_URL"
@@ -476,7 +520,7 @@ scaffold_compose() {
 start_container() {
   hdr "Starting container"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    say "(dry-run) would run: podman run -d --name $CONTAINER_NAME -p ${PORT}:7777 $IMAGE_REF"
+    say "(dry-run) would run: podman run -d --name $CONTAINER_NAME -p 127.0.0.1:${PORT}:7777 $IMAGE_REF"
     return 0
   fi
 
@@ -508,7 +552,7 @@ start_container() {
   podman run -d \
     --name "$CONTAINER_NAME" \
     --restart unless-stopped \
-    -p "${PORT}:7777" \
+    -p "127.0.0.1:${PORT}:7777" \
     -p "127.0.0.1:${VNC_PORT}:6080" \
     -v "$vol_flag" \
     -e PORT=7777 \

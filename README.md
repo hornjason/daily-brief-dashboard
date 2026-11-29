@@ -1,5 +1,5 @@
 <!-- AUTO-GENERATED from README.template.md — do not edit directly -->
-<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 3bb7140433d168b621e68f5f3dc4b7405f477a24c1a4aa426b36db5553040372 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
+<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 378afcb864df726d3ae5664f64cbcd5a5c1b718866b1d325967b60bdd1671c08 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
 ---
 doc-type: reference
 status: active
@@ -389,7 +389,7 @@ podman rm pai-dashboard       # remove (data preserved in ./data/)
 ### One-command upgrade (recommended)
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/hornjason/daily-brief-dashboard/main/upgrade.sh | bash
+curl -sfL https://github.com/hornjason/daily-brief-dashboard/releases/latest/download/upgrade.sh | bash
 ```
 
 This automatically stops and removes the old container, pulls the latest release, starts the new container, and verifies the dashboard is healthy. All data in `~/daily-brief/data/` is preserved. No manual `podman stop` or `podman rm` needed. Takes ~30 seconds.
@@ -397,13 +397,13 @@ This automatically stops and removes the old container, pulls the latest release
 Preview what it'll do first:
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/hornjason/daily-brief-dashboard/main/upgrade.sh | bash -s -- --dry-run
+curl -sfL https://github.com/hornjason/daily-brief-dashboard/releases/latest/download/upgrade.sh | bash -s -- --dry-run
 ```
 
 Upgrade to a specific version:
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/hornjason/daily-brief-dashboard/main/upgrade.sh | bash -s -- --version=v1.7.3
+curl -sfL https://github.com/hornjason/daily-brief-dashboard/releases/latest/download/upgrade.sh | bash -s -- --version=v1.7.3
 ```
 
 ### Manual upgrade
@@ -427,7 +427,7 @@ podman rm pai-dashboard
 podman run -d \
   --name pai-dashboard \
   --restart unless-stopped \
-  -p 7777:7777 \
+  -p 127.0.0.1:7777:7777 \
   -p 127.0.0.1:6080:6080 \
   -v ./data:/data \
   -e PORT=7777 \
@@ -502,7 +502,7 @@ EOF
 podman run -d \
   --name pai-dashboard \
   --restart unless-stopped \
-  -p 7777:7777 \
+  -p 127.0.0.1:7777:7777 \
   -v ./data:/data:Z \
   --env-file .env \
   -e PORT=7777 \
