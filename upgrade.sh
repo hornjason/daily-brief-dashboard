@@ -18,6 +18,33 @@ warn() { printf '  \033[33m⚠\033[0m %s\n' "$*"; }
 die()  { printf '  \033[31m✘ %s\033[0m\n' "$*" >&2; exit 1; }
 hdr()  { printf '\n\033[1m▸ %s\033[0m\n' "$*"; }
 
+# An install made before #2427 downloaded a compose file that published the
+# no-login dashboard (7777) and the passwordless VNC screen (6080) on every
+# interface. Bind any such line to 127.0.0.1, keeping the original as .bak.
+loopback_compose_ports() {
+  local f="$1" tmp
+  [[ -f "$f" ]] || return 0
+  tmp="${f}.loopback.$$"
+  # A bare, 0.0.0.0 or [::] host; an optional /tcp or /udp; an optional trailing comment.
+  if ! sed -E "s/^([[:space:]]*-[[:space:]]*[\"']?)(0\.0\.0\.0:|\[::\]:)?([^]:\"'[:space:][]+:(7777|6080)(\/(tcp|udp))?[\"']?[[:space:]]*(#.*)?)\$/\1127.0.0.1:\3/" "$f" > "$tmp"; then
+    rm -f "$tmp"
+    warn "could not read $f to check its ports"
+    return 0
+  fi
+  if cmp -s "$f" "$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    rm -f "$tmp"
+    say "(dry-run) would bind the open ports in $f to 127.0.0.1"
+    return 0
+  fi
+  cp "$f" "${f}.bak"
+  mv "$tmp" "$f"
+  warn "$f published the dashboard or VNC on every interface; bound to 127.0.0.1 (original kept as ${f}.bak)"
+}
+
 # ── Argument parsing ──────────────────────────────────────────────────────────
 VERSION=""
 DRY_RUN=0
@@ -171,12 +198,26 @@ rollback_hint() {
 
 # True when the container is running the target image, so a re-run changes
 # nothing. The real run and the dry-run both ask this (ai-review on #1974).
+# A container started by an installer before #2426 publishes 7777 on every
+# interface; a re-run on the same version must still recreate it (#2428).
+# Both the dashboard (7777) and the VNC screen (6080) must be published, and
+# only on 127.0.0.1. No publish, or a failed read, also means recreate.
+published_on_loopback() {
+  local port ports
+  for port in 7777 6080; do
+    ports=$(podman port "$CONTAINER" "${port}/tcp" 2>/dev/null || true)
+    [[ -n "$ports" ]] || return 1
+    if printf '%s\n' "$ports" | grep -qv '^127\.0\.0\.1:'; then return 1; fi
+  done
+  return 0
+}
+
 already_runs_target() {
   local running_id target_id is_running
   running_id=$(podman inspect "$CONTAINER" --format '{{.Image}}' 2>/dev/null || true)
   target_id=$(podman image inspect "$IMAGE_REF" --format '{{.Id}}' 2>/dev/null || true)
   is_running=$(podman inspect "$CONTAINER" --format '{{.State.Running}}' 2>/dev/null || true)
-  [[ -n "$target_id" && "$running_id" == "$target_id" && "$is_running" == "true" ]]
+  [[ -n "$target_id" && "$running_id" == "$target_id" && "$is_running" == "true" ]] && published_on_loopback
 }
 
 # ── Dry-run exit ─────────────────────────────────────────────────────────────
@@ -206,8 +247,12 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   say ""
   say "Upgrade from $OLD_VERSION → $VERSION"
   say "Data in ${INSTALL_DIR}/data/ will be preserved."
+  loopback_compose_ports "${INSTALL_DIR}/docker-compose.yml"
   exit 0
 fi
+
+# ── Old compose file ─────────────────────────────────────────────────────────
+loopback_compose_ports "${INSTALL_DIR}/docker-compose.yml"
 
 # ── Execute upgrade ──────────────────────────────────────────────────────────
 if [[ -z "$LOCAL_IMAGE" ]]; then
@@ -264,7 +309,7 @@ fi
 podman run -d \
   --name "$CONTAINER" \
   --restart unless-stopped \
-  -p "${PORT}:7777" \
+  -p "127.0.0.1:${PORT}:7777" \
   -p "127.0.0.1:${VNC_PORT}:6080" \
   -v "${INSTALL_DIR}/data:/data${VOL_FLAG}" \
   -e PORT=7777 \

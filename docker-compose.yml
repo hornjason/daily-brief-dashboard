@@ -1,11 +1,16 @@
 services:
   dashboard:
-    image: ghcr.io/hornjason/daily-brief-dashboard:latest
+    # :latest unless IMAGE_TAG is set (in the shell or this directory's .env).
+    # setup.sh and upgrade.sh don't record it: the app reports IMAGE_TAG as its
+    # version (/api/version), so a stale value would mislead.
+    image: ghcr.io/hornjason/daily-brief-dashboard:${IMAGE_TAG:-latest}
     container_name: pai-dashboard
     restart: unless-stopped
+    # Loopback only: the dashboard has no login and the VNC screen no password,
+    # so a port on every interface hands both to the whole network (#2417).
     ports:
-      - "7777:7777"
-      - "6080:6080"
+      - "127.0.0.1:${PORT:-7777}:7777"
+      - "127.0.0.1:${VNC_PORT:-6080}:6080"
     volumes:
       - ./data:/data:Z
     environment:
@@ -19,9 +24,10 @@ services:
       - .env
     shm_size: '2g'
     mem_limit: ${MEM_LIMIT:-8g}
-    cpus: ${CPU_LIMIT:-}
+    # 0 means no limit; an empty value is refused by compose (#2427).
+    cpus: ${CPU_LIMIT:-0}
     healthcheck:
-      test: ["CMD", "bun", "-e", "setTimeout(() => process.exit(0), 200); setTimeout(() => process.exit(1), 5000)"]
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:7777/api/aes').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
