@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # DailyBriefDashboard — new user onboarding script
-# Usage: ./setup.sh [--doctor] [--dry-run] [--yes]
+# Usage: ./setup.sh [--doctor] [--dry-run] [--yes] [--allow-unverified]
 #
 # --doctor    Run preflight checks only; print results and exit. No mutations.
 # --dry-run   Narrate every step but make no changes.
 # --yes       Skip the 3-second preview (useful for CI / returning users).
+# --allow-unverified  Pull the image tag when its release published no digest.
 #
 # Bash 3.2 compatible (macOS ships bash 3.2).
 
@@ -14,7 +15,8 @@ set -euo pipefail
 
 SETUP_SCHEMA_VERSION="1.3.1"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
-IMAGE_REF="ghcr.io/hornjason/daily-brief-dashboard:${IMAGE_TAG}"
+IMAGE_REPO="ghcr.io/hornjason/daily-brief-dashboard"
+IMAGE_REF="${IMAGE_REPO}:${IMAGE_TAG}"
 PORT="${PORT:-7777}"
 # Host port for the in-container VNC (always 6080 inside). Set it to run a
 # second install beside one already using 6080, as upgrade.sh does.
@@ -50,11 +52,14 @@ E_GHCR_AUTH=15
 # shellcheck disable=SC2034  # reserved for future schema-version drift check
 E_SCHEMA_MISMATCH=16
 E_NO_HOST_RAM=17
+E_UNVERIFIED_IMAGE=18
 
 # Flags
 DOCTOR=0
 DRY_RUN=0
 ASSUME_YES=0
+ALLOW_UNVERIFIED=0
+DIGEST_RE='^sha256:[0-9a-f]{64}$'
 
 # Runtime state
 OS_TYPE=""
@@ -90,8 +95,9 @@ while [[ $# -gt 0 ]]; do
     --doctor)  DOCTOR=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --yes|-y)  ASSUME_YES=1 ;;
+    --allow-unverified) ALLOW_UNVERIFIED=1 ;;
     -h|--help)
-      sed -n '2,10p' "$0"
+      sed -n '2,11p' "$0"
       exit 0
       ;;
     *)
@@ -110,7 +116,7 @@ preview() {
   fi
   hdr "DailyBriefDashboard setup v${SETUP_SCHEMA_VERSION}"
   say "This will:"
-  say "  1. Check prerequisites (Podman, RAM, disk, port 7777)"
+  say "  1. Check prerequisites (Podman, RAM, disk, port ${PORT})"
   say "  2. Create ./data/config, ./data/cache, ./data/rh-profile"
   say "  3. Copy defaults.env to .env (or append new keys if .env exists)"
   say "  4. Pull the container image from GHCR"
@@ -299,7 +305,7 @@ check_port() {
     die "$E_PORT_IN_USE" \
       "✗ Port ${PORT} is already in use." \
       "  Check what's running: lsof -i :${PORT}" \
-      "  If it's a previous dashboard container: podman stop pai-dashboard"
+      "  If it's a previous dashboard container: podman stop ${CONTAINER_NAME}"
   fi
   ok "port ${PORT} is free"
 
@@ -387,7 +393,10 @@ scaffold_env() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
       say "(dry-run) would copy defaults.env → .env"
     else
-      cp defaults.env .env
+      # A fresh install names no project: the upgrade value is not copied, and a
+      # marker keeps a later run from writing it as if this were an upgrade (#1645).
+      grep -v '^VERTEX_PROJECT_ID_UPGRADE=' defaults.env > .env || true
+      printf '\n# fresh-install: no Vertex project yet. Set VERTEX_PROJECT_ID=<your-gcp-project> to use AI briefs.\n' >> .env
       chmod 600 .env
       ok "Created .env from template"
     fi
@@ -403,6 +412,8 @@ scaffold_env() {
     esac
     # Extract KEY from KEY=value
     key="${line%%=*}"
+    # The upgrade value is read below, never copied into .env as a setting.
+    [[ "$key" == "VERTEX_PROJECT_ID_UPGRADE" ]] && continue
     # Skip if KEY already present in .env (allow surrounding whitespace)
     if grep -qE "^[[:space:]]*${key}=" .env 2>/dev/null; then
       continue
@@ -416,6 +427,25 @@ scaffold_env() {
       appended=1
     fi
   done < defaults.env
+
+  # Upgrade: VERTEX_PROJECT_ID has no shipped default any more (#1645). An
+  # existing .env that names no project relied on the old implicit one, so write
+  # it explicitly, once: the legacy GOOGLE_CLOUD_PROJECT if the install set one,
+  # else the project it was running on. Visible, one line to change.
+  if ! grep -qE '^[[:space:]]*VERTEX_PROJECT_ID=.+' .env 2>/dev/null &&
+     ! grep -q '^# fresh-install: no Vertex project yet' .env 2>/dev/null; then
+    local legacy upgrade
+    upgrade="$(grep -E '^VERTEX_PROJECT_ID_UPGRADE=.+' defaults.env | tail -1 | cut -d= -f2- || true)"
+    legacy="$(grep -E '^[[:space:]]*GOOGLE_CLOUD_PROJECT=.+' .env 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      say "(dry-run) would write VERTEX_PROJECT_ID=${legacy:-$upgrade}"
+    else
+      printf '\n# The Vertex AI project (#1645): change this line to move projects.\nVERTEX_PROJECT_ID=%s\n' "${legacy:-$upgrade}" >> .env
+      chmod 600 .env
+      say "wrote VERTEX_PROJECT_ID=${legacy:-$upgrade} (change this line to use another project)"
+      appended=1
+    fi
+  fi
 
   if [[ "$appended" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
     ok ".env already has all keys from defaults.env"
@@ -452,8 +482,57 @@ check_large_install() {
 
 # ---------- Container start ----------
 
+# Pin IMAGE_REF to the digest the release published (#1046). A tag is a mutable
+# pointer into the registry; pulling BY digest makes podman refuse any manifest
+# that does not hash to it. Only `latest` and a released vX.Y.Z have a published
+# digest (image-digest.txt on the public release). Anything else, or a release
+# that published none, is unverified: refuse unless --allow-unverified. A digest
+# that is not a digest is always a refusal.
+pin_image_ref() {
+  local digest=""
+  case "$IMAGE_TAG" in
+    v[0-9]*-*) ;;   # a pre-release has no public release
+    latest|v[0-9]*)
+      local raw rc=0
+      raw="$(curl -fsSL "$(release_asset_url image-digest.txt)" 2>/dev/null)" || rc=$?
+      # 22 is an HTTP error (the asset is absent); anything else is the
+      # fetch itself failing, which says nothing about the release.
+      if [[ "$rc" -ne 0 && "$rc" -ne 22 ]]; then
+        die "$E_UNVERIFIED_IMAGE" \
+          "✗ Could not fetch image-digest.txt for ${IMAGE_TAG} (curl exit ${rc})." \
+          "  Nothing was pulled. This is a network failure, not a release without a digest: retry."
+      fi
+      digest="$(printf '%s' "$raw" | tr -d '[:space:]')"
+      ;;
+  esac
+  if [[ -z "$digest" ]]; then
+    if [[ "$ALLOW_UNVERIFIED" -eq 1 ]]; then
+      warn "no image digest published for ${IMAGE_TAG}: pulling $IMAGE_REF UNVERIFIED (--allow-unverified)"
+      return 0
+    fi
+    die "$E_UNVERIFIED_IMAGE" \
+      "✗ No image digest is published for ${IMAGE_TAG}, so the image cannot be verified." \
+      "  Nothing was pulled. Re-run with --allow-unverified to pull the tag without a check," \
+      "  or set IMAGE_TAG to a release that publishes image-digest.txt."
+  fi
+  if ! [[ "$digest" =~ $DIGEST_RE ]]; then
+    die "$E_UNVERIFIED_IMAGE" \
+      "✗ The digest published for ${IMAGE_TAG} is malformed: '${digest:0:80}'." \
+      "  Nothing was pulled."
+  fi
+  IMAGE_REF="${IMAGE_REPO}@${digest}"
+  if [[ "$IMAGE_TAG" == "latest" ]]; then
+    # "latest" here is the latest PROMOTED release (releases/latest skips a
+    # pre-release), which can trail the :latest image tag until promotion.
+    ok "image pinned to the digest of the latest promoted release"
+  else
+    ok "image pinned to the digest published for ${IMAGE_TAG}"
+  fi
+}
+
 pull_image() {
   hdr "Pulling container image"
+  pin_image_ref
   if [[ "$DRY_RUN" -eq 1 ]]; then
     say "(dry-run) would run: podman pull $IMAGE_REF"
     return 0
@@ -462,6 +541,11 @@ pull_image() {
   if podman pull "$IMAGE_REF"; then
     ok "image pulled"
   else
+    if [[ "$IMAGE_REF" == *@sha256:* ]]; then
+      die "$E_GHCR_AUTH" \
+        "✗ Image pull failed for $IMAGE_REF." \
+        "  Check your network connection. If it persists, the registry may be serving an image that does not match the published digest: do not retry with --allow-unverified."
+    fi
     die "$E_GHCR_AUTH" \
       "✗ Image pull failed. Check your network connection and try again."
   fi
@@ -583,7 +667,7 @@ wait_healthy() {
     sleep 1
   done
   printf '\n'
-  warn "Dashboard did not respond within 30s — check 'podman logs pai-dashboard'."
+  warn "Dashboard did not respond within 30s — check 'podman logs ${CONTAINER_NAME}'."
   return 1
 }
 

@@ -2,14 +2,19 @@
 set -euo pipefail
 
 # upgrade.sh — Upgrade DailyBriefDashboard to the latest (or specified) release.
-# Usage: bash upgrade.sh [--version=vX.Y.Z] [--latest] [--force] [--dry-run] [--help]
+# Usage: bash upgrade.sh [--version=vX.Y.Z] [--latest] [--force] [--allow-unverified] [--dry-run] [--help]
 
 CONTAINER="${CONTAINER_NAME:-pai-dashboard}"
 IMAGE="ghcr.io/hornjason/daily-brief-dashboard"
+# PORT / VNC_PORT / MEM_LIMIT: an explicit environment value wins over the one
+# read from the running container (#1045), which wins over the default below.
+# Empty counts as unset. HEALTH_URL is built once PORT is settled.
+PORT_EXPLICIT="${PORT:-}"
+VNC_PORT_EXPLICIT="${VNC_PORT:-}"
+MEM_LIMIT_EXPLICIT="${MEM_LIMIT:-}"
 PORT="${PORT:-7777}"
 VNC_PORT="${VNC_PORT:-6080}"
 REPO_API="https://api.github.com/repos/hornjason/daily-brief-dashboard/releases/latest"
-HEALTH_URL="http://localhost:${PORT}/api/admin/health"
 
 # ── UI helpers (match setup.sh style) ─────────────────────────────────────────
 say()  { printf '  %s\n' "$*"; }
@@ -51,6 +56,7 @@ DRY_RUN=0
 USE_LATEST=0
 FORCE=0
 LOCAL_IMAGE=""
+ALLOW_UNVERIFIED=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -59,6 +65,7 @@ for arg in "$@"; do
     --image=*)   LOCAL_IMAGE="${arg#--image=}" ;;
     --dry-run)   DRY_RUN=1 ;;
     --force)     FORCE=1 ;;
+    --allow-unverified) ALLOW_UNVERIFIED=1 ;;
     --help|-h)
       echo "Usage: bash upgrade.sh [OPTIONS]"
       echo ""
@@ -68,6 +75,7 @@ for arg in "$@"; do
       echo "  --image=REF         Use an image already present locally (release testing, rollback); no pull"
       echo "  --dry-run           Print planned actions without executing"
       echo "  --force             Recreate the container even if it already runs the target image"
+      echo "  --allow-unverified  Pull the tag when its release published no image digest (default: refuse)"
       echo "  --help              Show this help"
       echo ""
       echo "Environment:"
@@ -181,10 +189,50 @@ else
   ok "latest release: $VERSION"
 fi
 
+# ── Pin the image to the digest its release published (#1046) ─────────────────
+# A tag is a mutable pointer into the registry. The release workflow publishes
+# the manifest-list digest as the asset image-digest.txt; pulling BY that digest
+# makes podman refuse any manifest that does not hash to it, before a layer is
+# kept and before the running container is touched. A release that published
+# none (older releases, --latest, a pre-release) is unverified: refuse unless
+# --allow-unverified says to go on. A digest that is not a digest is always a
+# refusal, since it means the asset is not what the release wrote.
+IMAGE_DIGEST_RE='^sha256:[0-9a-f]{64}$'
+
+published_digest() {
+  local tag="$1"
+  case "$tag" in
+    v[0-9]*-*) return 0 ;;   # a pre-release has no public release
+    v[0-9]*) ;;
+    *) return 0 ;;           # "latest" and the like name no release
+  esac
+  local raw rc=0
+  raw="$(curl -fsSL "https://github.com/hornjason/daily-brief-dashboard/releases/download/${tag}/image-digest.txt" 2>/dev/null)" || rc=$?
+  # 22 is an HTTP error (the asset is absent); anything else is the fetch
+  # itself failing, which says nothing about the release, so it always refuses.
+  if [[ "$rc" -ne 0 && "$rc" -ne 22 ]]; then
+    die "Could not fetch image-digest.txt for $tag (curl exit $rc). Nothing was stopped. This is a network failure, not a release without a digest: retry."
+  fi
+  printf '%s' "$raw" | tr -d '[:space:]'
+}
+
 if [[ -n "$LOCAL_IMAGE" ]]; then
-  IMAGE_REF="$LOCAL_IMAGE"
+  IMAGE_REF="$LOCAL_IMAGE"   # nothing is pulled, so there is nothing to verify
 else
   IMAGE_REF="${IMAGE}:${VERSION}"
+  IMAGE_DIGEST="$(published_digest "$VERSION")"
+  if [[ -z "$IMAGE_DIGEST" ]]; then
+    if [[ "$ALLOW_UNVERIFIED" -eq 1 ]]; then
+      warn "no image digest published for $VERSION: pulling $IMAGE_REF UNVERIFIED (--allow-unverified)"
+    else
+      die "No image digest is published for $VERSION, so the image cannot be verified. Nothing was stopped. Pass --allow-unverified to pull the tag without a check, or pick a release that publishes image-digest.txt."
+    fi
+  elif ! [[ "$IMAGE_DIGEST" =~ $IMAGE_DIGEST_RE ]]; then
+    die "The digest published for $VERSION is malformed ('${IMAGE_DIGEST:0:80}'). Nothing was stopped."
+  else
+    IMAGE_REF="${IMAGE}@${IMAGE_DIGEST}"
+    ok "image pinned to the digest published for $VERSION"
+  fi
 fi
 say "Target image: $IMAGE_REF"
 
@@ -220,6 +268,131 @@ already_runs_target() {
   [[ -n "$target_id" && "$running_id" == "$target_id" && "$is_running" == "true" ]] && published_on_loopback
 }
 
+# ── Read the running container's config (#1045) ──────────────────────────────
+# The run arguments come from the container being replaced, so a mount, port or
+# limit added by a newer installer survives an upgrade without an edit here.
+# Order, per field: explicit env var > inspected value > default below.
+# Not replayed: .Config.Env. It is the OLD IMAGE's ENV defaults merged with the
+# run flags, and re-injecting it would pin the new container to them. The env
+# comes from the explicit -e list and ${INSTALL_DIR}/.env instead; keys the
+# container has that neither of those (nor the new image) has are warned about.
+_inspect() { podman inspect "$CONTAINER" --format "$1" 2>/dev/null || true; }
+
+# A field that read back empty falls back to the default, loudly: starting a
+# container with fewer mounts or limits than it had must never be silent.
+_fallback_warn() { warn "could not read $1 from container $CONTAINER; using $2"; }
+
+# Host port of a container port, from .HostConfig.PortBindings.
+_host_port() {
+  local p
+  p=$(_inspect '{{with index .HostConfig.PortBindings "'"$1"'/tcp"}}{{(index . 0).HostPort}}{{end}}')
+  [[ "$p" =~ ^[0-9]+$ ]] && printf '%s' "$p"
+  return 0
+}
+
+# Bytes from inspect, as a podman size. 0, empty or non-numeric is unset.
+_bytes() { [[ "$1" =~ ^[0-9]+$ && "$1" -gt 0 ]] && printf '%sb' "$1"; return 0; }
+
+extract_container_config() {
+  local binds bind dest rest opts selinux _p
+  EXTRA_BINDS=()
+  DATA_VOL_FLAG="$VOL_FLAG"
+
+  binds=$(_inspect '{{range .HostConfig.Binds}}{{println .}}{{end}}')
+  if [[ -z "$binds" ]]; then
+    _fallback_warn "volume mounts" "${INSTALL_DIR}/data:/data only"
+  else
+    while IFS= read -r bind; do
+      [[ -n "$bind" ]] || continue
+      rest="${bind#*:}"; dest="${rest%%:*}"; dest="${dest%/}"
+      if [[ "$dest" == "/data" ]]; then
+        # /data is rebuilt from INSTALL_DIR (it may be overridden); keep the
+        # SELinux label the old mount carried.
+        opts=""; [[ "$rest" == *:* ]] && opts="${rest#*:}"
+        selinux=$(printf '%s' ",$opts," | grep -oE ',[zZ],' | head -1 | tr -d ',' || true)
+        [[ -n "$selinux" ]] && DATA_VOL_FLAG=":$selinux"
+      else
+        EXTRA_BINDS+=("$bind")
+      fi
+    done <<< "$binds"
+  fi
+
+  if [[ -z "$PORT_EXPLICIT" ]]; then
+    _p=$(_host_port 7777)
+    if [[ -n "$_p" ]]; then PORT="$_p"; else _fallback_warn "host port 7777" "$PORT"; fi
+  fi
+  if [[ -z "$VNC_PORT_EXPLICIT" ]]; then
+    _p=$(_host_port 6080)
+    if [[ -n "$_p" ]]; then VNC_PORT="$_p"; else _fallback_warn "host port 6080 (VNC)" "$VNC_PORT"; fi
+  fi
+
+  SHM_SIZE=$(_bytes "$(_inspect '{{.HostConfig.ShmSize}}')")
+  if [[ -z "$SHM_SIZE" ]]; then SHM_SIZE="2g"; _fallback_warn "shm size" "$SHM_SIZE"; fi
+
+  RESTART_POLICY=$(_inspect '{{.HostConfig.RestartPolicy.Name}}')
+  case "$RESTART_POLICY" in
+    always|unless-stopped|on-failure|no) ;;
+    "") RESTART_POLICY="no" ;;  # no --restart on the old container
+    *) RESTART_POLICY="unless-stopped"; _fallback_warn "restart policy" "$RESTART_POLICY" ;;
+  esac
+
+  # Memory: explicit env > .env > inspected > default.
+  MEM_LIMIT="${MEM_LIMIT_EXPLICIT}"
+  if [[ -z "$MEM_LIMIT" ]] && grep -qE "^MEM_LIMIT=" "${INSTALL_DIR}/.env" 2>/dev/null; then
+    MEM_LIMIT="$(grep -E '^MEM_LIMIT=' "${INSTALL_DIR}/.env" | tail -1 | cut -d= -f2- | sed 's/[[:space:]]*#.*//; s/[[:space:]]*$//')"
+    say "Large install detected: memory=$MEM_LIMIT"
+  fi
+  if [[ -z "$MEM_LIMIT" ]]; then
+    MEM_LIMIT=$(_bytes "$(_inspect '{{.HostConfig.Memory}}')")
+    if [[ -z "$MEM_LIMIT" ]]; then MEM_LIMIT="8g"; _fallback_warn "memory limit" "$MEM_LIMIT"; fi
+  fi
+
+  HEALTH_URL="http://localhost:${PORT}/api/admin/health"
+}
+
+# Warn about env keys the container has that nothing in the new run supplies.
+warn_unreplayed_env() {
+  local have known key
+  podman image exists "$IMAGE_REF" 2>/dev/null || return 0
+  have=$(_inspect '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
+  known=$(
+    { podman image inspect "$IMAGE_REF" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null || true; \
+      sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "${INSTALL_DIR}/.env" 2>/dev/null || true; } \
+    | sed 's/=.*//'
+    printf '%s\n' PORT CONFIG_DIR CACHE_DIR RH_PROFILE_DIR UNIFIED_INTELLIGENCE PATH HOME HOSTNAME TERM container
+  )
+  for key in $have; do
+    if ! grep -qxF "$key" <<< "$known"; then
+      warn "container has env $key, which neither the new image nor ${INSTALL_DIR}/.env sets; not carried over"
+    fi
+  done
+}
+
+extract_container_config
+env_file_arg=()
+if [[ -f "${INSTALL_DIR}/.env" ]]; then
+  env_file_arg=(--env-file "${INSTALL_DIR}/.env")
+fi
+# Always loopback: the dashboard has no login and VNC no password (#2427),
+# whatever interface the old container published on.
+PODMAN_RUN_ARGS=(
+  --restart "$RESTART_POLICY"
+  -p "127.0.0.1:${PORT}:7777"
+  -p "127.0.0.1:${VNC_PORT}:6080"
+  -v "${INSTALL_DIR}/data:/data${DATA_VOL_FLAG}"
+)
+for _b in ${EXTRA_BINDS[@]+"${EXTRA_BINDS[@]}"}; do PODMAN_RUN_ARGS+=(-v "$_b"); done
+PODMAN_RUN_ARGS+=(
+  -e PORT=7777
+  -e CONFIG_DIR=/data/config
+  -e CACHE_DIR=/data/cache
+  -e RH_PROFILE_DIR=/data/rh-profile
+  -e UNIFIED_INTELLIGENCE=true
+  ${env_file_arg[@]+"${env_file_arg[@]}"}
+  --shm-size "$SHM_SIZE"
+  --memory "$MEM_LIMIT"
+)
+
 # ── Dry-run exit ─────────────────────────────────────────────────────────────
 if [[ "$DRY_RUN" -eq 1 ]]; then
   hdr "Dry-run — planned actions (no changes made)"
@@ -238,10 +411,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     say "3. podman pull $IMAGE_REF"
   fi
   say "4. verify the name $CONTAINER is free (podman ps -a --external)"
-  say "5. podman run -d --name $CONTAINER ... $IMAGE_REF"
+  say "5. podman run -d --name $CONTAINER (read from the running container) $IMAGE_REF"
   say "   Install dir: $INSTALL_DIR"
-  say "   Volume: ${INSTALL_DIR}/data:/data${VOL_FLAG}"
-  say "   Env file: ${INSTALL_DIR}/.env"
+  say "   podman run -d --name $CONTAINER ${PODMAN_RUN_ARGS[*]} $IMAGE_REF"
+  warn_unreplayed_env
   say "6. Health check: $HEALTH_URL (up to ${HEALTH_TIMEOUT_S}s)"
   say "   Rollback image: $OLD_IMAGE"
   say ""
@@ -257,7 +430,11 @@ loopback_compose_ports "${INSTALL_DIR}/docker-compose.yml"
 # ── Execute upgrade ──────────────────────────────────────────────────────────
 if [[ -z "$LOCAL_IMAGE" ]]; then
   hdr "Pulling image"
-  podman pull "$IMAGE_REF"
+  # Pulled by digest when one is pinned: podman refuses a manifest that does
+  # not hash to it. A refusal stops here, before the container is stopped.
+  if ! podman pull "$IMAGE_REF"; then
+    die "podman refused to pull $IMAGE_REF (a pinned digest that does not match is refused). Nothing was stopped."
+  fi
   ok "image pulled"
 fi
 
@@ -268,6 +445,8 @@ if [[ "$FORCE" -eq 0 ]] && already_runs_target; then
   ok "$CONTAINER already runs $IMAGE_REF — nothing to do (use --force to recreate it)"
   exit 0
 fi
+
+warn_unreplayed_env
 
 hdr "Stopping container"
 podman stop "$CONTAINER" 2>/dev/null || true
@@ -294,33 +473,10 @@ fi
 ok "old container removed"
 
 hdr "Starting upgraded container"
-env_file_arg=()
-if [[ -f "${INSTALL_DIR}/.env" ]]; then
-  env_file_arg=(--env-file "${INSTALL_DIR}/.env")
+if ! podman run -d --name "$CONTAINER" "${PODMAN_RUN_ARGS[@]}" "$IMAGE_REF"; then
+  rollback_hint
+  die "podman run failed after the old container was removed."
 fi
-
-# Read memory limit from .env (large installs set MEM_LIMIT=16g)
-MEM_LIMIT="8g"
-if grep -qE "^MEM_LIMIT=" "${INSTALL_DIR}/.env" 2>/dev/null; then
-  MEM_LIMIT="$(grep -E '^MEM_LIMIT=' "${INSTALL_DIR}/.env" | cut -d= -f2)"
-  say "Large install detected: memory=$MEM_LIMIT"
-fi
-
-podman run -d \
-  --name "$CONTAINER" \
-  --restart unless-stopped \
-  -p "127.0.0.1:${PORT}:7777" \
-  -p "127.0.0.1:${VNC_PORT}:6080" \
-  -v "${INSTALL_DIR}/data:/data${VOL_FLAG}" \
-  -e PORT=7777 \
-  -e CONFIG_DIR=/data/config \
-  -e CACHE_DIR=/data/cache \
-  -e RH_PROFILE_DIR=/data/rh-profile \
-  -e UNIFIED_INTELLIGENCE=true \
-  ${env_file_arg[@]+"${env_file_arg[@]}"} \
-  --shm-size 2g \
-  --memory "$MEM_LIMIT" \
-  "$IMAGE_REF"
 ok "container started"
 
 # ── Health check ─────────────────────────────────────────────────────────────
@@ -343,7 +499,47 @@ if [[ "$healthy" -ne 1 ]]; then
   rollback_hint
   die "Upgrade FAILED — the new container is not healthy."
 fi
-ok "dashboard healthy"
+ok "dashboard answers"
+
+# `/api/admin/health` answers 200 whatever its probes found, so the curl above
+# proves only that the server is up. Read the body through the same verdict
+# script `make release-test` uses (#1921), run inside the new container, which
+# carries it and bun. exit 0 pass; 1 a critical probe failed; 2 nothing was
+# measured. Only 0 is a healthy upgrade (#2782).
+hdr "Checking the health probes"
+HEALTH_VERDICT_SCRIPT="/app/scripts/release-health-verdict.ts"
+has_script_rc=0
+podman exec "$CONTAINER" test -f "$HEALTH_VERDICT_SCRIPT" >/dev/null 2>&1 || has_script_rc=$?
+# `test -f` exits 1 for "no such file" only. 125/126/127 mean podman could not
+# run the command at all (a container that died after the reachability loop):
+# that is unread state, not an older image, and it ends the upgrade.
+if [[ "$has_script_rc" -ne 0 && "$has_script_rc" -ne 1 ]]; then
+  say "Could not look inside the new container (podman exec exit $has_script_rc)."
+  say "  check: podman logs $CONTAINER"
+  rollback_hint
+  die "Upgrade FAILED — the new container answered, then could not be inspected."
+fi
+if [[ "$has_script_rc" -eq 0 ]]; then
+  verdict_rc=0
+  podman exec "$CONTAINER" bun "$HEALTH_VERDICT_SCRIPT" \
+    --url="http://localhost:7777/api/admin/health" --wait-s="${HEALTH_VERDICT_WAIT_S:-90}" || verdict_rc=$?
+  if [[ "$verdict_rc" -eq 3 ]]; then
+    # An install with no Gemini credential cannot run the credential probes: they
+    # report `unmeasured` (named above), not fail. Complete, loudly (#2784). Only
+    # 3 does this: 2 (a body that was never read) and 1 (a failed probe) end it.
+    warn "no critical health check failed, but the ones named above were NOT measured (no Gemini credential on this install); sign in with Google on the setup screen to measure them"
+  elif [[ "$verdict_rc" -ne 0 ]]; then
+    say "The dashboard is up, but its critical health checks did not pass (verdict exit $verdict_rc; 1 = failed, 2 = not measured)."
+    say "  check: podman logs $CONTAINER"
+    rollback_hint
+    die "Upgrade FAILED — the new container answers but is not healthy."
+  else
+    ok "health probes pass"
+  fi
+else
+  # An older image has no verdict script. Say so; do not report it as checked.
+  warn "this image has no $HEALTH_VERDICT_SCRIPT: only reachability was checked, the health probes were NOT read"
+fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
 hdr "Upgrade complete"
