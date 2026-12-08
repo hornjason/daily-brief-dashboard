@@ -1,5 +1,5 @@
 <!-- AUTO-GENERATED from README.template.md — do not edit directly -->
-<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 378afcb864df726d3ae5664f64cbcd5a5c1b718866b1d325967b60bdd1671c08 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
+<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 3d7e89f1b4223eb1a63ae0f99685d4fa3d875f1326b9d391e619e677061693e2 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
 ---
 doc-type: reference
 status: active
@@ -35,7 +35,7 @@ A containerized intelligence dashboard for Red Hat Account Solution Architects a
 
 It aggregates support cases, subscriptions, cloud spend, pipeline, product intelligence, competitive signals, and Google Workspace data — then layers AI-powered intelligence on top to surface **what matters** and **what to do about it**.
 
-**This is not a data dashboard.** It's an intelligence engine that cross-references 35 modules across 7 data sources, scores every signal for customer relevance, and generates strategic sales plays with evidence-backed recommendations.
+**This is not a data dashboard.** It's an intelligence engine that cross-references 36 modules across 28 data sources, scores every signal for customer relevance, and generates strategic sales plays with evidence-backed recommendations.
 
 ```
 Your data stays on your machine. Nothing leaves except API calls
@@ -56,6 +56,20 @@ That's it. The installer handles prerequisites, pulls the container, and opens t
 **Requirements:** [Podman](https://podman.io/) (or Docker), 4GB RAM, 5GB disk. Linux and macOS on Intel and Apple Silicon.
 
 > Want to inspect the script first? `curl -fsSL https://github.com/hornjason/daily-brief-dashboard/releases/latest/download/setup.sh -o setup.sh` then review it.
+
+### Windows
+
+Two ways in, same result. The installer turns on WSL2, installs Podman, pulls the dashboard and opens the setup wizard. You do not install Podman or WSL yourself.
+
+**Option 1 — download the installer.** Get `setup-amd64.exe` (most PCs) or `setup-arm64.exe` (Snapdragon / ARM PCs) from the [latest release](https://github.com/hornjason/daily-brief-dashboard/releases/latest) and double-click it.
+
+**Option 2 — one command, once the package is listed.** The winget manifest is not yet in the public winget source, so this fails until it is; use Option 1 until then. Open a terminal: press the Windows key, type `Terminal`, press Enter. Paste this and press Enter:
+
+```powershell
+winget install HornJason.DailyBriefDashboard
+```
+
+Windows asks for permission (a Yes/No prompt). If it says a restart is needed to finish WSL2, restart, then run the installer again (or `winget install` again); it picks up where it stopped. Later, open **Daily Brief Dashboard** from the Start Menu.
 
 ---
 
@@ -86,11 +100,11 @@ During setup, you select the pods and regions you manage. The shared L3 data sou
 | Pod | Territory | Status |
 |-----|-----------|--------|
 | **TOLA** | CENTRAL_ENT_TOLA | Active |
-| **High Plains** | CENTRAL_ENT_HIGH_PLAINS | Prefix-routed — not selectable in setup |
+| **High Plains** | CENTRAL_ENT_HIGH_PLAINS | Not a pod — legacy territory prefix inside TOLA; not selectable in setup |
 
 **7 selectable pods** across 3 regions. Each includes SF pipeline reports, territory spreadsheets, and bookings data. During the setup wizard, you select your region and pods — the dashboard automatically imports AEs and customers from the shared data source.
 
-High Plains is reached through territory prefixes (`High_Plains_Terr03`) rather than as a configured pod: it has no entry in `settings.json` and so does not appear in the wizard. Its data still flows, because pod CSVs are matched structurally rather than against the configured pod list — see `src/lib/l3-csv-reader.ts`.
+High Plains is reached through territory prefixes (`High_Plains_Terr03`) rather than as a configured pod: it has no entry in `settings.json` and so does not appear in the wizard. ADR-034 says its rows ride in TOLA's combined Salesforce report; where they actually live is still being measured (#1570). A leftover `CENTRAL_ENT_HIGH_PLAINS` CSV in Drive is never read as another pod's substitute: `isOtherPodsFile` in `src/lib/l3-csv-reader.ts` rejects it, provided the other configured pods are passed as siblings.
 
 > Want your region or pod added? Email **jhorn@redhat.com** with your Salesforce report ID and territory codes.
 
@@ -164,13 +178,13 @@ Portfolio triage view with filterable account lists, summary totals, and combine
 
 ## Intelligence Engine
 
-This dashboard is built on a **graph-based intelligence engine** — not a simple data aggregator. Raw data from 35 modules flows through a three-layer architecture that scores, routes, and synthesizes signals into actionable intelligence.
+This dashboard is built on a **graph-based intelligence engine** — not a simple data aggregator. Raw data from 36 modules flows through a three-layer architecture that scores, routes, and synthesizes signals into actionable intelligence.
 
 ### How It Works
 
 ```mermaid
 flowchart TD
-    subgraph Sources["DATA SOURCES (35 Modules)"]
+    subgraph Sources["DATA SOURCES (36 Modules)"]
         S1[Support Cases]
         S2[Subscriptions]
         S3[Cloud Spend]
@@ -181,7 +195,7 @@ flowchart TD
         S8[Product Lifecycle]
         S9[Ecosystem Catalog]
         S10[Solution Plays]
-        S11["+ 25 more..."]
+        S11["+ 26 more..."]
     end
 
     subgraph Layer1["LAYER 1: Signal Production"]
@@ -225,7 +239,7 @@ flowchart TD
 
 ### The Three Layers
 
-**Layer 1 — Signal Production** &nbsp; Each of 35 modules produces signals with structured metadata. A module reports facts — it never decides importance. Signals carry `rawRelevance`, `redHatProducts`, `severity`, `confidence`, `customerSlug`, and more.
+**Layer 1 — Signal Production** &nbsp; Each of 36 modules produces signals with structured metadata. A module reports facts — it never decides importance. Signals carry `rawRelevance`, `redHatProducts`, `severity`, `confidence`, `customerSlug`, and more.
 
 **Layer 2 — Centralized Scoring** &nbsp; A single scoring engine evaluates every signal. It detects specificity (is this customer-specific, industry-level, or general?), applies boosters (revenue, severity, renewal urgency, product match), and enforces budget caps per source so no one data stream dominates.
 
@@ -277,7 +291,7 @@ The result: instead of showing you 134 disconnected data points, the dashboard s
 
 | Traditional Dashboard | Daily Brief Intelligence |
 |---|---|
-| Shows raw data | Cross-references 35 modules into scored insights |
+| Shows raw data | Cross-references 36 modules into scored insights |
 | Static views | Dynamic scoring — same data, different score per customer |
 | Manual analysis | Auto-generated strategic motions with evidence |
 | Flat data display | Graph-based intelligence that stacks and compounds |
@@ -491,7 +505,7 @@ mkdir -p ./data/config ./data/cache ./data/rh-profile
 ```bash
 cat > .env << 'EOF'
 PORT=7777
-# GOOGLE_CLOUD_PROJECT=jhorn-pai
+# VERTEX_PROJECT_ID=your-vertex-project
 # GEMINI_MODEL=gemini-2.5-flash
 EOF
 ```
@@ -537,7 +551,7 @@ Open the setup wizard at `http://localhost:7777/dashboard/setup`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `GOOGLE_CLOUD_PROJECT` | `jhorn-pai` | GCP project for Vertex AI |
+| `VERTEX_PROJECT_ID` | none (set it in `.env`) | The one setting that names the GCP project for every Vertex AI call; `GOOGLE_CLOUD_PROJECT` is a legacy alias. A fresh install that sets neither gets a named error; `scripts/setup.sh` writes it into an existing `.env` once on upgrade |
 | `GOOGLE_CLOUD_LOCATION` | `us-east1` | Vertex AI region |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Model for brief generation |
 | `PORT` | `7777` | Server port |
@@ -548,7 +562,7 @@ Open the setup wizard at `http://localhost:7777/dashboard/setup`.
 
 ## Architecture
 
-The dashboard is built with React + TypeScript on the frontend and Bun + TypeScript on the backend. 35 feature modules register with a central registry. The intelligence engine scores and routes signals deterministically. Gemini handles narrative synthesis only — all signal ranking, filtering, and routing is code, not prompts.
+The dashboard is built with React + TypeScript on the frontend and Bun + TypeScript on the backend. 36 feature modules register with a central registry. The intelligence engine scores and routes signals deterministically. Gemini handles narrative synthesis only — all signal ranking, filtering, and routing is code, not prompts.
 
 **Supported platforms:** Linux and macOS on Intel (x86_64) and Apple Silicon (arm64). Multi-arch container image.
 
@@ -574,7 +588,7 @@ flowchart TD
         IG1 --> IG3
     end
 
-    subgraph Signals["SIGNAL PIPELINE (7 Sources)"]
+    subgraph Signals["SIGNAL PIPELINE (main signals)"]
         direction LR
         SIG1["Support Cases"]
         SIG2["Subscriptions"]
