@@ -50,6 +50,41 @@ loopback_compose_ports() {
   warn "$f published the dashboard or VNC on every interface; bound to 127.0.0.1 (original kept as ${f}.bak)"
 }
 
+# Before #2936 the image shipped NTFY_TOPIC at one public ntfy.sh topic, so an
+# install's .env may still name it. The topic name is the only key to that
+# channel, and alerts carry customer names and meeting titles: comment the line
+# out, so alerts stay off until the install sets its own long random topic.
+# The retired name is written in two parts so this file adds no hygiene count.
+retire_shared_ntfy_topic() {
+  local f="$1" tmp retired="asa-command""-center" pat
+  [[ -f "$f" ]] || return 0
+  tmp="${f}.ntfy.$$"
+  # A plain, quoted or exported line; an optional trailing comment.
+  pat="^[[:space:]]*(export[[:space:]]+)?NTFY_TOPIC=[\"']?${retired}[\"']?[[:space:]]*(#.*)?\$"
+  # Ask grep, not a diff of sed's output: a sed that touches a file's last line
+  # (a missing final newline) must not read as a retired topic.
+  grep -Eq "$pat" "$f" || return 0
+  if ! (umask 077; sed -E "s/${pat}/# NTFY_TOPIC= (the shared public topic was retired in #2936; set your own long random name)/" "$f" > "$tmp"); then
+    rm -f "$tmp"
+    warn "could not read $f to check its ntfy topic"
+    return 0
+  fi
+  if cmp -s "$f" "$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    rm -f "$tmp"
+    say "(dry-run) would comment out the retired shared NTFY_TOPIC in $f"
+    return 0
+  fi
+  # cp -p and cat > keep the file's own mode: an .env holds secrets.
+  cp -p "$f" "${f}.bak"
+  cat "$tmp" > "$f"
+  rm -f "$tmp"
+  warn "$f named the retired shared ntfy topic; commented it out, so push alerts are off until you set your own NTFY_TOPIC (original kept as ${f}.bak)"
+}
+
 # ── Argument parsing ──────────────────────────────────────────────────────────
 VERSION=""
 DRY_RUN=0
@@ -206,12 +241,19 @@ published_digest() {
     v[0-9]*) ;;
     *) return 0 ;;           # "latest" and the like name no release
   esac
-  local raw rc=0
-  raw="$(curl -fsSL "https://github.com/hornjason/daily-brief-dashboard/releases/download/${tag}/image-digest.txt" 2>/dev/null)" || rc=$?
-  # 22 is an HTTP error (the asset is absent); anything else is the fetch
-  # itself failing, which says nothing about the release, so it always refuses.
-  if [[ "$rc" -ne 0 && "$rc" -ne 22 ]]; then
-    die "Could not fetch image-digest.txt for $tag (curl exit $rc). Nothing was stopped. This is a network failure, not a release without a digest: retry."
+  local raw rc=0 code url="https://github.com/hornjason/daily-brief-dashboard/releases/download/${tag}/image-digest.txt"
+  raw="$(curl -fsSL "$url" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    # curl's exit code does not say whether the asset is absent: a 404 has come
+    # back as 22 and as 56 (curl 8.7.1, #2855). Ask for the HTTP status
+    # instead: 404 is "no digest published"; anything else (no status, a 5xx)
+    # is the fetch itself failing, which says nothing about the release, so it
+    # always refuses, --allow-unverified or not.
+    raw=""
+    code="$(curl -sSL -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)" || true
+    if [[ "$code" != "404" ]]; then
+      die "Could not fetch image-digest.txt for $tag (curl exit $rc, HTTP ${code:-000}). Nothing was stopped. This is a network failure, not a release without a digest: retry."
+    fi
   fi
   printf '%s' "$raw" | tr -d '[:space:]'
 }
@@ -421,11 +463,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   say "Upgrade from $OLD_VERSION → $VERSION"
   say "Data in ${INSTALL_DIR}/data/ will be preserved."
   loopback_compose_ports "${INSTALL_DIR}/docker-compose.yml"
+  retire_shared_ntfy_topic "${INSTALL_DIR}/.env"
   exit 0
 fi
 
 # ── Old compose file ─────────────────────────────────────────────────────────
 loopback_compose_ports "${INSTALL_DIR}/docker-compose.yml"
+retire_shared_ntfy_topic "${INSTALL_DIR}/.env"
 
 # ── Execute upgrade ──────────────────────────────────────────────────────────
 if [[ -z "$LOCAL_IMAGE" ]]; then

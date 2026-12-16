@@ -1,5 +1,5 @@
 <!-- AUTO-GENERATED from README.template.md — do not edit directly -->
-<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 3d7e89f1b4223eb1a63ae0f99685d4fa3d875f1326b9d391e619e677061693e2 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
+<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 2c81a8d9b21b3b3bc4fc4a8adacc7386c8ea9d0a477b5e772cdfc9f8f2434ae9 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
 ---
 doc-type: reference
 status: active
@@ -106,7 +106,7 @@ During setup, you select the pods and regions you manage. The shared L3 data sou
 
 High Plains is reached through territory prefixes (`High_Plains_Terr03`) rather than as a configured pod: it has no entry in `settings.json` and so does not appear in the wizard. ADR-034 says its rows ride in TOLA's combined Salesforce report; where they actually live is still being measured (#1570). A leftover `CENTRAL_ENT_HIGH_PLAINS` CSV in Drive is never read as another pod's substitute: `isOtherPodsFile` in `src/lib/l3-csv-reader.ts` rejects it, provided the other configured pods are passed as siblings.
 
-> Want your region or pod added? Email **jhorn@redhat.com** with your Salesforce report ID and territory codes.
+> Want your region or pod added? Email **maintainer@example.com** with your Salesforce report ID and territory codes.
 
 ---
 
@@ -338,11 +338,11 @@ Click **Connect Google** to authorize Gmail, Calendar, Drive, and Sheets. Uses a
 
 ### Step 3 — AI Settings (Optional)
 
-Configure AI brief generation preferences. Briefs work out of the box using your Google OAuth token with Vertex AI — no additional API keys needed.
+Configure AI brief generation preferences. Briefs work out of the box using your Google OAuth token with Vertex AI — no additional API keys needed. Choosing Claude instead needs an Anthropic API key (`ANTHROPIC_API_KEY`) or Claude on Vertex (`CLAUDE_VERTEX_PROJECT`); a Claude subscription (Pro or Max, or the `claude` CLI login) is not a backend the dashboard can use.
 
 Then click **Open Dashboard** at `http://localhost:7777/dashboard`. First data sync takes 3–5 minutes.
 
-> **Google OAuth error?** The shared GCP project uses Internal consent mode — any `@redhat.com` account can authorize. Email **jhorn@redhat.com** if you hit issues.
+> **Google OAuth error?** The shared GCP project uses Internal consent mode — any `@redhat.com` account can authorize. Email **maintainer@example.com** if you hit issues.
 
 ---
 
@@ -478,7 +478,7 @@ Data and configuration are preserved across upgrades — only the application co
 | Port 7777 in use | Set `PORT=7778` in `.env` and re-run `setup.sh` |
 | VNC port 6080 in use (e.g. a second install on the same machine) | Re-run with a free port: `VNC_PORT=6090 ./setup.sh` |
 
-Still stuck? Email **jhorn@redhat.com**.
+Still stuck? Email **maintainer@example.com**.
 
 ---
 
@@ -554,6 +554,8 @@ Open the setup wizard at `http://localhost:7777/dashboard/setup`.
 | `VERTEX_PROJECT_ID` | none (set it in `.env`) | The one setting that names the GCP project for every Vertex AI call; `GOOGLE_CLOUD_PROJECT` is a legacy alias. A fresh install that sets neither gets a named error; `scripts/setup.sh` writes it into an existing `.env` once on upgrade |
 | `GOOGLE_CLOUD_LOCATION` | `us-east1` | Vertex AI region |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Model for brief generation |
+| `ANTHROPIC_API_KEY` | none | An Anthropic API key makes Claude choosable in Admin. A Claude subscription (Pro or Max, or the `claude` CLI login) is not a backend and does not count |
+| `CLAUDE_VERTEX_PROJECT` | none | Claude on Vertex AI (authenticates with Google application default credentials) makes Claude choosable in Admin; set either this or `ANTHROPIC_API_KEY` |
 | `PORT` | `7777` | Server port |
 
 </details>
@@ -699,5 +701,5 @@ The platform serves different roles differently. Here's what each person sees:
 
 <p align="center">
   <em>Built for Red Hat Account Solution Architects.</em><br/>
-  <strong>jhorn@redhat.com</strong>
+  <strong>maintainer@example.com</strong>
 </p>
