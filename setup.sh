@@ -493,14 +493,22 @@ pin_image_ref() {
   case "$IMAGE_TAG" in
     v[0-9]*-*) ;;   # a pre-release has no public release
     latest|v[0-9]*)
-      local raw rc=0
-      raw="$(curl -fsSL "$(release_asset_url image-digest.txt)" 2>/dev/null)" || rc=$?
-      # 22 is an HTTP error (the asset is absent); anything else is the
-      # fetch itself failing, which says nothing about the release.
-      if [[ "$rc" -ne 0 && "$rc" -ne 22 ]]; then
-        die "$E_UNVERIFIED_IMAGE" \
-          "✗ Could not fetch image-digest.txt for ${IMAGE_TAG} (curl exit ${rc})." \
-          "  Nothing was pulled. This is a network failure, not a release without a digest: retry."
+      local raw rc=0 url code
+      url="$(release_asset_url image-digest.txt)"
+      raw="$(curl -fsSL "$url" 2>/dev/null)" || rc=$?
+      if [[ "$rc" -ne 0 ]]; then
+        # curl's exit code does not say whether the asset is absent: a 404 has
+        # come back as 22 and as 56 (curl 8.7.1, #2855). Ask for the HTTP
+        # status instead: 404 is "no digest published"; anything else (no
+        # status, a 5xx) is the fetch failing, which says nothing about the
+        # release, so --allow-unverified must not pass it.
+        raw=""
+        code="$(curl -sSL -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)" || true
+        if [[ "$code" != "404" ]]; then
+          die "$E_UNVERIFIED_IMAGE" \
+            "✗ Could not fetch image-digest.txt for ${IMAGE_TAG} (curl exit ${rc}, HTTP ${code:-000})." \
+            "  Nothing was pulled. This is a network failure, not a release without a digest: retry."
+        fi
       fi
       digest="$(printf '%s' "$raw" | tr -d '[:space:]')"
       ;;
