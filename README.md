@@ -1,5 +1,5 @@
 <!-- AUTO-GENERATED from README.template.md — do not edit directly -->
-<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 2c81a8d9b21b3b3bc4fc4a8adacc7386c8ea9d0a477b5e772cdfc9f8f2434ae9 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
+<!-- generated-by: bun scripts/render-readme.ts · generated-sha256: 34cec2b4ed5286a1f82b2438e94affcc89e026f1432c19e9e4e5181179b44cc5 · two changes that each regenerate this file conflict on this line by design: re-run the command on the merged tree, never pick a side -->
 ---
 doc-type: reference
 status: active
@@ -35,7 +35,7 @@ A containerized intelligence dashboard for Red Hat Account Solution Architects a
 
 It aggregates support cases, subscriptions, cloud spend, pipeline, product intelligence, competitive signals, and Google Workspace data — then layers AI-powered intelligence on top to surface **what matters** and **what to do about it**.
 
-**This is not a data dashboard.** It's an intelligence engine that cross-references 36 modules across 28 data sources, scores every signal for customer relevance, and generates strategic sales plays with evidence-backed recommendations.
+**This is not a data dashboard.** It's an intelligence engine that cross-references 36 modules across 27 data sources, scores every signal for customer relevance, and generates strategic sales plays with evidence-backed recommendations.
 
 ```
 Your data stays on your machine. Nothing leaves except API calls

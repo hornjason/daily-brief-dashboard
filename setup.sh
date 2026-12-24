@@ -722,11 +722,14 @@ select_region() {
 {/g')"
 
   local obj id label selectable
+  # A chunk may lack any of these fields (a nested object, the array wrapper): grep then
+  # exits 1, and under pipefail + set -e that would end the script. `|| true` leaves the
+  # field empty, and the check below skips a chunk with no id or no selectable:true (#3056).
   while IFS= read -r obj; do
     [[ -z "$obj" ]] && continue
-    id="$(printf '%s' "$obj" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | sed -e 's/.*"id"[[:space:]]*:[[:space:]]*"//' -e 's/"$//')"
-    label="$(printf '%s' "$obj" | grep -oE '"label"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | sed -e 's/.*"label"[[:space:]]*:[[:space:]]*"//' -e 's/"$//')"
-    selectable="$(printf '%s' "$obj" | grep -oE '"selectable"[[:space:]]*:[[:space:]]*(true|false)' | head -n1 | grep -oE '(true|false)$')"
+    id="$(printf '%s' "$obj" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | sed -e 's/.*"id"[[:space:]]*:[[:space:]]*"//' -e 's/"$//' || true)"
+    label="$(printf '%s' "$obj" | grep -oE '"label"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | sed -e 's/.*"label"[[:space:]]*:[[:space:]]*"//' -e 's/"$//' || true)"
+    selectable="$(printf '%s' "$obj" | grep -oE '"selectable"[[:space:]]*:[[:space:]]*(true|false)' | head -n1 | grep -oE '(true|false)$' || true)"
     if [[ -n "$id" && "$selectable" == "true" ]]; then
       region_ids[${#region_ids[@]}]="$id"
       region_labels[${#region_labels[@]}]="${label:-$id}"
